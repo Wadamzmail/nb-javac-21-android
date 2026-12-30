@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2016, 2022, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2014, 2015, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -23,34 +23,33 @@
  * questions.
  */
 
-package openjdk.tools.javac.main;
+package openjdk.tools.sjavac.comp;
 
-import java.io.PrintWriter;
-import java.util.Optional;
-import java.util.spi.ToolProvider;
+import jdkx.tools.FileObject;
+import jdkx.tools.ForwardingFileObject;
+import jdkx.tools.JavaFileManager.Location;
 
-import openjdk.tools.javac.util.JavacMessages;
+import openjdk.tools.javac.api.ClientCodeWrapper.Trusted;
 
-/**
- * An implementation of the {@link java.util.spi.ToolProvider ToolProvider} SPI,
- * providing access to JDK Java compiler, javac.
- *
- * @since 9
- */
-// This is currently a stand-alone top-level class so that it can easily be excluded
-// from interims builds of javac, used while building JDK.
-public class JavacToolProvider implements ToolProvider {
-    public String name() {
-        return "javac";
+@Trusted
+public class FileObjectWithLocation<F extends FileObject> extends ForwardingFileObject<F> {
+
+    private final Location loc;
+
+    public FileObjectWithLocation(F delegate, Location loc) {
+        super(delegate);
+        this.loc = loc;
     }
 
-    public Optional<String> description() {
-        JavacMessages messages = new JavacMessages(Main.javacBundleName);
-        return Optional.of(messages.getLocalizedString("javac.description"));
+    public Location getLocation() {
+        return loc;
     }
 
-    public int run(PrintWriter out, PrintWriter err, String... args) {
-        Main compiler = new Main("javac", out, err);
-        return compiler.compile(args).exitCode;
+    public FileObject getDelegate() {
+        return fileObject;
+    }
+
+    public String toString() {
+        return "FileObjectWithLocation[" + fileObject + "]";
     }
 }

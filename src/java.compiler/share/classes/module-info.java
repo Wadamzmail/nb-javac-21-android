@@ -40,6 +40,7 @@ module java.compiler {
     exports dev.mutwakil.androidide.zipfs2;
     exports dev.mutwakil.androidide.java.lang;
     exports dev.mutwakil.androidide.java.util;
+    exports dev.mutwakil.androidide.compat;
     exports javac.internal;
     exports javac.internal.jimage;
     exports javac.internal.jimage.decompressor;

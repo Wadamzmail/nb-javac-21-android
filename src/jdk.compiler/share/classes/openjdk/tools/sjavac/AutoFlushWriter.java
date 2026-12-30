@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2015, 2018, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2015, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -23,31 +23,40 @@
  * questions.
  */
 
-package openjdk.tools.javac.util;
+package openjdk.tools.sjavac;
 
-public class ModuleHelper {
+import java.io.FilterWriter;
+import java.io.IOException;
+import java.io.Writer;
 
-    private static final String[] javacInternalPackages = new String[] {
-            "openjdk.tools.javac.api",
-            "openjdk.tools.javac.code",
-            "openjdk.tools.javac.comp",
-            "openjdk.tools.javac.file",
-            "openjdk.tools.javac.jvm",
-            "openjdk.tools.javac.main",
-            "openjdk.tools.javac.model",
-            "openjdk.tools.javac.parser",
-            "openjdk.tools.javac.platform",
-            "openjdk.tools.javac.processing",
-            "openjdk.tools.javac.tree",
-            "openjdk.tools.javac.util",
+public class AutoFlushWriter extends FilterWriter {
 
-            "openjdk.tools.doclint",
-    };
+    public AutoFlushWriter(Writer out) {
+        super(out);
+    }
 
-    public static void addExports(Module from, Module to) {
-        for (String pack: javacInternalPackages) {
-            from.addExports(pack, to);
+    @Override
+    public void write(int c) throws IOException {
+        super.write(c);
+        if (c == '\n' || c == '\r')
+            flush();
+    }
+
+    @Override
+    public void write(String str, int off, int len) throws IOException {
+        super.write(str, off, len);
+        if (str.contains("\n") || str.contains("\r"))
+            flush();
+    }
+
+    @Override
+    public void write(char[] cbuf, int off, int len) throws IOException {
+        super.write(cbuf, off, len);
+        for (char c : cbuf) {
+            if (c == '\n' || c == '\r') {
+                flush();
+                break;
+            }
         }
     }
 }
-

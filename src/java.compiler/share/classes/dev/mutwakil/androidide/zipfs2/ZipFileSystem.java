@@ -24,6 +24,7 @@
  */
 package dev.mutwakil.androidide.zipfs2;
 
+import java.nio.Buffer;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -57,6 +58,8 @@ import java.util.zip.DeflaterOutputStream;
 import java.util.zip.Inflater;
 import java.util.zip.InflaterInputStream;
 import java.util.zip.ZipException;
+
+import dev.mutwakil.androidide.zipfs2.listing.JarListing;
 
 import static java.lang.Boolean.TRUE;
 import static java.nio.file.StandardCopyOption.COPY_ATTRIBUTES;
@@ -94,8 +97,8 @@ public class ZipFileSystem extends FileSystem {
     // METHOD_DEFLATED otherwise
 
     protected ZipFileSystem(ZipFileSystemProvider provider,
-                            Path zfpath,
-                            Map<String, ?> env) throws IOException {
+            Path zfpath,
+            Map<String, ?> env) throws IOException {
         // default encoding for name/comment
         String nameEncoding = env.containsKey("encoding")
                 ? (String) env.get("encoding") : "UTF-8";
@@ -130,6 +133,35 @@ public class ZipFileSystem extends FileSystem {
             }
             throw x;
         }
+        this.provider = provider;
+        this.zfpath = zfpath;
+        this.listing = null;
+    }
+
+    /**
+     * Creates a read-only file system that looks entries up in the given listing instead of
+     * indexing the JAR itself.
+     *
+     * <p>The channel must be open on the same file the listing was read from; this file system
+     * takes ownership of it.
+     */
+    protected ZipFileSystem(ZipFileSystemProvider provider,
+            Path zfpath,
+            JarListing listing,
+            SeekableByteChannel ch) {
+        this.noExtt = false;
+        this.useTempFile = false;
+        this.forceEnd64 = false;
+        this.defaultMethod = METHOD_DEFLATED;
+        this.readOnly = true;
+        // JarListing keeps names as raw CEN bytes; ZipPath must encode lookups the same way.
+        this.zc = ZipCoder.get("UTF-8");
+        this.rootdir = new ZipPath(this, new byte[]{'/'});
+        this.ch = ch;
+        this.cen = null;
+        // JarListing offsets already include any bytes before the archive.
+        this.locpos = 0;
+        this.listing = listing;
         this.provider = provider;
         this.zfpath = zfpath;
     }
@@ -285,7 +317,7 @@ public class ZipFileSystem extends FileSystem {
         try {
             sync();
             closeChannelQuietly(ch); // close the ch just in case no update
-            // and sync didn't close the ch
+                                     // and sync didn't close the ch
         } finally {
             endWrite();
         }
@@ -417,8 +449,11 @@ public class ZipFileSystem extends FileSystem {
 
     // returns the list of child paths of "path"
     Iterator<Path> iteratorOf(ZipPath dir,
-                              DirectoryStream.Filter<? super Path> filter)
+            DirectoryStream.Filter<? super Path> filter)
             throws IOException {
+        if (listing != null) {
+            return listingIteratorOf(dir, filter);
+        }
         beginWrite();    // iteration of inodes needs exclusive lock
         try {
             ensureOpen();
@@ -447,6 +482,31 @@ public class ZipFileSystem extends FileSystem {
             return list.iterator();
         } finally {
             endWrite();
+        }
+    }
+
+    private Iterator<Path> listingIteratorOf(ZipPath dir,
+            DirectoryStream.Filter<? super Path> filter)
+            throws IOException {
+        beginRead();     // the listing is immutable
+        try {
+            ensureOpen();
+            byte[] path = dir.getResolvedPath();
+            int i = listing.find(path);
+            if (i < 0) {
+                throw new NotDirectoryException(getString(path));
+            }
+            List<Path> list = new ArrayList<>();
+            for (int child = listing.firstChild(i); child != -1; child = listing.nextSibling(child)) {
+                ZipPath childPath = new ZipPath(this, listing.nameBytes(child), true);
+                ZipPath zpath = dir.resolve(childPath.getFileName());
+                if (filter == null || filter.accept(zpath)) {
+                    list.add(zpath);
+                }
+            }
+            return list.iterator();
+        } finally {
+            endRead();
         }
     }
 
@@ -676,8 +736,8 @@ public class ZipFileSystem extends FileSystem {
     // file on the default file system and create a FileChannel on top of
     // it.
     SeekableByteChannel newByteChannel(byte[] path,
-                                       Set<? extends OpenOption> options,
-                                       FileAttribute<?>... attrs)
+            Set<? extends OpenOption> options,
+            FileAttribute<?>... attrs)
             throws IOException {
         checkOptions(options);
         if (options.contains(StandardOpenOption.WRITE)
@@ -699,8 +759,8 @@ public class ZipFileSystem extends FileSystem {
                             ByteBuffer bb = ByteBuffer.wrap(buf);
                             int n;
                             while ((n = is.read(buf)) != -1) {
-                                bb.position(0);
-                                bb.limit(n);
+                                ((Buffer) bb).position(0);
+                                ((Buffer) bb).limit(n);
                                 sbc.write(bb);
                             }
                         }
@@ -815,8 +875,8 @@ public class ZipFileSystem extends FileSystem {
     // copy the entry data into it if the entry exists, and then create a
     // FileChannel on top of it.
     FileChannel newFileChannel(byte[] path,
-                               Set<? extends OpenOption> options,
-                               FileAttribute<?>... attrs)
+            Set<? extends OpenOption> options,
+            FileAttribute<?>... attrs)
             throws IOException {
         checkOptions(options);
         final boolean forWrite = (options.contains(StandardOpenOption.WRITE)
@@ -894,13 +954,13 @@ public class ZipFileSystem extends FileSystem {
                 }
 
                 public long transferTo(long position, long count,
-                                       WritableByteChannel target)
+                        WritableByteChannel target)
                         throws IOException {
                     return fch.transferTo(position, count, target);
                 }
 
                 public long transferFrom(ReadableByteChannel src,
-                                         long position, long count)
+                        long position, long count)
                         throws IOException {
                     return fch.transferFrom(src, position, count);
                 }
@@ -925,7 +985,7 @@ public class ZipFileSystem extends FileSystem {
                 }
 
                 public MappedByteBuffer map(MapMode mode,
-                                            long position, long size)
+                        long position, long size)
                         throws IOException {
                     throw new UnsupportedOperationException();
                 }
@@ -1046,6 +1106,8 @@ public class ZipFileSystem extends FileSystem {
     private volatile boolean isOpen = true;
     private final SeekableByteChannel ch; // channel to the zipfile
     final byte[] cen;     // CEN & ENDHDR
+    /* Replaces cen and inodes for read-only JARs; null otherwise. */
+    private final JarListing listing;
     private END end;
     private long locpos;   // position of first LOC header (usually 0)
 
@@ -1086,8 +1148,8 @@ public class ZipFileSystem extends FileSystem {
     final long readFullyAt(byte[] buf, int off, long len, long pos)
             throws IOException {
         ByteBuffer bb = ByteBuffer.wrap(buf);
-        bb.position(off);
-        bb.limit((int) (off + len));
+        ((Buffer) bb).position(off);
+        ((Buffer) bb).limit((int) (off + len));
         return readFullyAt(bb, pos);
     }
 
@@ -1323,8 +1385,8 @@ public class ZipFileSystem extends FileSystem {
     // copy over the whole LOC entry (header if necessary, data and ext) from
     // old zip to the new one.
     private long copyLOCEntry(Entry e, boolean updateHeader,
-                              OutputStream os,
-                              long written, byte[] buf)
+            OutputStream os,
+            long written, byte[] buf)
             throws IOException {
         long locoff = e.locoff;  // where to read
         e.locoff = written;      // update the e.locoff with new value
@@ -1538,14 +1600,45 @@ public class ZipFileSystem extends FileSystem {
         }
     }
 
+    /**
+     * Returns how many index nodes this file system keeps in memory: 0 when it reads through a
+     * {@link JarListing}.
+     */
+    int retainedIndexNodeCount() {
+        beginRead();
+        try {
+            return inodes == null ? 0 : inodes.size();
+        } finally {
+            endRead();
+        }
+    }
+
     IndexNode getInode(byte[] path) {
         if (path == null) {
             throw new NullPointerException("path");
+        }
+        if (listing != null) {
+            int i = listing.find(path);
+            if (i < 0) {
+                return null;
+            }
+            // Transient and never used as a map key, so it skips hashing the name.
+            IndexNode inode = new IndexNode();
+            inode.name = path;
+            inode.isdir = listing.isDirectory(i);
+            return inode;
         }
         return inodes.get(IndexNode.keyOf(path));
     }
 
     Entry getEntry(byte[] path) throws IOException {
+        if (listing != null) {
+            int i = listing.find(path);
+            if (i < 0 || listing.localHeaderOffset(i) == -1) {
+                return null;    // absent, or the root or a synthesized directory
+            }
+            return new Entry(listing, i);
+        }
         IndexNode inode = getInode(path);
         if (inode instanceof Entry) {
             return (Entry) inode;
@@ -1881,8 +1974,8 @@ public class ZipFileSystem extends FileSystem {
             // readFullyAt()
             long n;
             ByteBuffer bb = ByteBuffer.wrap(b);
-            bb.position(off);
-            bb.limit(off + len);
+            ((Buffer) bb).position(off);
+            ((Buffer) bb).limit(off + len);
             synchronized (zfch) {
                 n = zfch.position(pos).read(bb);
             }
@@ -2280,6 +2373,19 @@ public class ZipFileSystem extends FileSystem {
         Entry(byte[] name, Path file, int type) {
             this(name, type, false, METHOD_STORED);
             this.file = file;
+        }
+
+        /* An entry read from a listing has no extra field or comment, so only the DOS time. */
+        Entry(JarListing listing, int i) {
+            name(listing.nameBytes(i));
+            this.isdir = listing.isDirectory(i);
+            this.flag = listing.flag(i);
+            this.method = listing.method(i);
+            this.mtime = dosToJavaTime(listing.dosTime(i));
+            this.crc = listing.crc(i);
+            this.csize = listing.compressedSize(i);
+            this.size = listing.size(i);
+            this.locoff = listing.localHeaderOffset(i);
         }
 
         int version() throws ZipException {
@@ -2814,8 +2920,8 @@ public class ZipFileSystem extends FileSystem {
         private final Set<InputStream> streams;
 
         ExistingChannelCloser(Path path,
-                              SeekableByteChannel ch,
-                              Set<InputStream> streams) {
+                SeekableByteChannel ch,
+                Set<InputStream> streams) {
             this.path = path;
             this.ch = ch;
             this.streams = streams;
@@ -2905,19 +3011,19 @@ public class ZipFileSystem extends FileSystem {
         private boolean arrEquals(byte[] a, int aI, int aT, byte[] b, int bI, int bT) {
             rangeCheck(a.length, aI, aT);
             rangeCheck(b.length, bI, bT);
-
+            
             int aL = aT  - aI;
             int bL = bT - bI;
             if (aL != bL) {
                 return false;
             }
-
+            
             for (int i=0;i<aL;i++) {
                 if (a[aI + i] != b[bI + i]) {
                     return false;
                 }
             }
-
+            
             return true;
         }
 
