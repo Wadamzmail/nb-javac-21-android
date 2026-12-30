@@ -36,6 +36,8 @@
  * @since 9
  */
 module java.compiler {
+    requires java.logging;
+    
     exports dev.mutwakil.androidide.javac.config;
     exports dev.mutwakil.androidide.zipfs2;
     exports dev.mutwakil.androidide.java.lang;

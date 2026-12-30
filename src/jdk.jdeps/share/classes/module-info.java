@@ -62,8 +62,4 @@ module jdk.jdeps {
     requires jdk.compiler;
 
     exports openjdk.tools.classfile to jdk.jlink;
-
-    provides java.util.spi.ToolProvider with
-        openjdk.tools.javap.Main.JavapToolProvider,
-        openjdk.tools.jdeps.Main.JDepsToolProvider;
 }

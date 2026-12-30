@@ -72,6 +72,7 @@
 module jdk.compiler {
     requires transitive java.compiler;
 	requires java.logging;
+	requires java.base;
 
     exports openjdk.source.doctree;
     exports openjdk.source.tree;
